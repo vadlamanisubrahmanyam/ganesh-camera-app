@@ -30,6 +30,7 @@ Features:
 - Declares camera as a REQUIRED hardware feature (see buildozer.spec)
   so the Play Store / package manager refuses to install on devices
   without a camera at all
+  test for new repor build
 """
 
 import os
