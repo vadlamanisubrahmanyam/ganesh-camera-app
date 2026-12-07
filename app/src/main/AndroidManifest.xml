@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Install-time gating: refuse install on devices without any camera. -->
+    <uses-feature android:name="android.hardware.camera.any" android:required="true" />
+    <!-- Simultaneous front+back is optional: unsupported devices use sequential dual capture. -->
+    <uses-feature android:name="android.hardware.camera.concurrent" android:required="false" />
+
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- No storage permission: photos are written through MediaStore, which needs none on Android 10+. -->
+
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@style/Theme.GaneshCamera">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

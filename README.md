@@ -1,96 +1,65 @@
-# CameraApp (Kivy, Android)
+# Ganesh Camera (Android 12+)
 
-A Python/Kivy Android app that opens the front, back, or (where supported)
-both cameras, captures photos, saves them to the device gallery, and shares
-them via the standard Android share sheet.
+Take a selfie and a main-camera photo at the same moment.
 
-## Project files
+Version 2 is a native Kotlin app (Jetpack Compose + CameraX). It replaces the Kivy
+version, which is kept in [`legacy-kivy/`](legacy-kivy/) for reference only.
 
-- `main.py` — the app
-- `buildozer.spec` — packaging config (permissions, required hardware features)
-- `res/xml/provider_paths.xml` — needed for the share-sheet FileProvider
+## What it does
 
-## Build
+- **Home:** Back Camera, Front Camera, Dual Camera, Last photos, Exit App.
+  The Dual button says what this device supports (see below).
+- **Camera:** live preview, tap to focus, big shutter button, last-photo thumbnail,
+  Share last, Home. In Dual mode a button switches between picture-in-picture
+  (selfie in a corner) and split screen.
+- **Photos:** the photo(s) just taken (Back and Front labelled after a Dual capture),
+  with WhatsApp, Gmail and More (any app) sharing. Two photos are shared together.
+- Photos are JPEGs in **Pictures/GaneshCamera** and show up in Gallery immediately.
+- Layout adapts to phones, small tablets (Tab A7 Lite) and large tablets (Tab A7) through
+  the profiles in `app/src/main/java/com/subbu/ganeshcamera/ui/DeviceProfile.kt`;
+  add a profile there to support a new kind of device.
 
-You need a Linux machine (or WSL) with Buildozer installed:
+## Dual mode: two ways it works
 
-```bash
-pip install buildozer cython
-sudo apt install -y git zip unzip openjdk-17-jdk python3-pip autoconf \
-    libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev \
-    libtinfo5 cmake libffi-dev libssl-dev
+| Device | What Dual does |
+|---|---|
+| Supports concurrent camera (Android 11+ feature, hardware-dependent) | Both cameras live at once; one press saves both photos at the same instant. Status: **Dual · live** |
+| Doesn't support it | Back camera live; one press saves the back photo, switches to the front camera, and saves the selfie about a second later. Status: **Dual · back, then front** |
 
-buildozer -v android debug
+Android 12+ alone does not guarantee concurrent camera; the phone's camera hardware
+and drivers decide. The Home screen tells you which kind your device is.
+
+## Why the old rotation and flicker problems are gone
+
+- **Rotation:** CameraX's PreviewView turns the preview upright for each camera
+  automatically, and each JPEG records the phone's tilt, so photos taken sideways
+  are upright too. No manual rotate buttons are needed.
+- **Flicker:** each camera streams into its own view; nothing is paused, restarted
+  or copied through Kivy's texture every frame, and the two cameras no longer fight
+  over the hardware through the deprecated camera API.
+
+## Getting the APK
+
+1. Commit and push to `main` with GitHub Desktop.
+2. On GitHub open **Actions → Build signed APK**, wait for the green tick.
+3. Download **ganeshcamera-release-apk** from the run's Artifacts, unzip, and install
+   `GaneshCamera-2.0.N.apk` on the phone (allow installs from unknown sources).
+
+The package name is new (`com.subbu.ganeshcamera`), so it installs next to the old
+Kivy app; uninstall the old one once you're happy.
+
+## Project layout
+
 ```
-
-The first build downloads the Android SDK/NDK and will take a while.
-Output APK lands in `bin/`. Install with:
-
-```bash
-adb install -r bin/cameraapp-0.1-arm64-v8a-debug.apk
+app/
+  build.gradle.kts          signing config (committed keystore), CameraX, Compose
+  release.keystore          self-signed release key (personal sideload app)
+  src/main/java/com/subbu/ganeshcamera/
+    MainActivity.kt         screens + camera permission
+    AppViewModel.kt         navigation state, last photos, device capability probe
+    Sharing.kt              WhatsApp / Gmail / chooser sharing of MediaStore photos
+    camera/CameraEngine.kt  CameraX binding: single, concurrent dual, sequential dual
+    ui/                     Home, Camera, Photos screens, theme, device profiles
+legacy-kivy/                previous Kivy version (not built)
+scripts/make_keystore.py    regenerate the keystore if ever needed
 ```
-
-## Important: install-time hardware gating
-
-The requirement "don't install if a feature is missing" is implemented via
-Android's `<uses-feature android:required="true">` manifest tag — the Play
-Store (and `pm install` on modern Android) will refuse to install an app on
-a device that lacks a declared *required* feature.
-
-I've set this via `android.uses_feature` in `buildozer.spec`. **Verify this
-against your installed Buildozer version** — this manifest key has changed
-across `python-for-android` releases, and if it isn't picked up, you can add
-it manually:
-
-1. Run `buildozer android debug` once (it generates the manifest template).
-2. Find `AndroidManifest.tmpl.xml` under
-   `.buildozer/android/platform/build-*/dists/<appname>/templates/`.
-3. Add before `</manifest>`:
-   ```xml
-   <uses-feature android:name="android.hardware.camera" android:required="true" />
-   <uses-feature android:name="android.hardware.camera.any" android:required="true" />
-   ```
-4. Also add the FileProvider block (needed for sharing):
-   ```xml
-   <provider
-       android:name="androidx.core.content.FileProvider"
-       android:authorities="${applicationId}.fileprovider"
-       android:exported="false"
-       android:grantUriPermissions="true">
-       <meta-data
-           android:name="android.support.FILE_PROVIDER_PATHS"
-           android:resource="@xml/provider_paths" />
-   </provider>
-   ```
-5. Rebuild.
-
-## Known limitations (please read)
-
-- **Dual camera capture is device-dependent.** Kivy's built-in `Camera`
-  widget wraps the legacy Android Camera API, which on most phones only
-  allows *one* camera to be opened at a time — opening a second `Camera`
-  while the first is active will throw, and the app falls back to
-  back-camera-only. True concurrent front+back capture requires Android's
-  Camera2/CameraX "logical multi-camera" API and only works on a subset of
-  Android 9+ devices. If concurrent dual capture is a hard requirement,
-  the Kivy route isn't the right tool — you'd want a native Kotlin/Java app
-  (optionally with Python business logic embedded via **Chaquopy**) using
-  CameraX's `ConcurrentCamera` API directly.
-- The legacy camera API Kivy relies on is deprecated by Google and can
-  behave inconsistently (resolution, orientation) across manufacturers.
-  For production-quality camera control, consider swapping the capture
-  layer for `pyjnius` calls into `Camera2`/`CameraX`, keeping the rest of
-  this app (permissions, save, share, UI) unchanged.
-- Runtime permission prompts (camera, storage) still happen on first launch
-  even though the feature is *required* at install time — required hardware
-  presence and permission grants are two separate Android systems.
-- On Android 10+, writing directly to `Pictures/CameraApp` works without
-  extra permissions for files your own app creates (scoped storage); if you
-  later target `WRITE_EXTERNAL_STORAGE`-restricted flows, prefer
-  `MediaStore.Images.Media.insert()` instead of raw file paths.
-
-## Testing on desktop
-
-`main.py` detects when Android-only modules aren't available and stubs them
-out, so `python main.py` will run the Kivy UI on your desktop (camera index
-0 is usually your webcam) for quick UI iteration before building an APK.

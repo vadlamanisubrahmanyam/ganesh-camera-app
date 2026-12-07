@@ -4,3 +4,15 @@ venv/
 __pycache__/
 *.pyc
 .vscode/
+
+# Android / Gradle
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+*.apk
+captures/
+.kotlin/
