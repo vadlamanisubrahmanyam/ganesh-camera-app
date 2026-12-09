@@ -26,9 +26,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material.icons.filled.ViewColumn
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -142,17 +163,10 @@ fun CameraScreen(mode: CameraMode, vm: AppViewModel) {
                 color = TextMain, fontSize = p.bodySize, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
-            if (active == ActiveMode.DUAL_SIMULTANEOUS || active == ActiveMode.DUAL_SEQUENTIAL) {
-                val pip = vm.dualLayout == DualLayout.PIP
-                IconButton(onClick = { vm.dualLayout = if (pip) DualLayout.SPLIT else DualLayout.PIP }) {
-                    Icon(
-                        if (pip) Icons.Filled.ViewAgenda else Icons.Filled.PictureInPicture,
-                        contentDescription = if (pip) "Split screen" else "Picture in picture",
-                        tint = TextMain,
-                    )
-                }
-            }
         }
+
+        val isDual = active == ActiveMode.DUAL_SIMULTANEOUS || active == ActiveMode.DUAL_SEQUENTIAL
+        if (isDual) DualToolbar(vm)
 
         // ---- preview ----
         Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black)) {
@@ -160,7 +174,14 @@ fun CameraScreen(mode: CameraMode, vm: AppViewModel) {
                 ActiveMode.BACK -> AndroidView({ backView }, Modifier.fillMaxSize())
                 ActiveMode.FRONT -> AndroidView({ frontView }, Modifier.fillMaxSize())
                 ActiveMode.DUAL_SIMULTANEOUS, ActiveMode.DUAL_SEQUENTIAL ->
-                    DualPreview(backView, frontView, vm.dualLayout, active == ActiveMode.DUAL_SEQUENTIAL)
+                    DualPreview(
+                        backView, frontView, vm,
+                        sequential = active == ActiveMode.DUAL_SEQUENTIAL,
+                        onFocus = { lens, x, y ->
+                            val view = if (lens == Lens.BACK) backView else frontView
+                            engine.focus(lens, view.meteringPointFactory.createPoint(x, y))
+                        },
+                    )
                 null -> if (error == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
             }
             error?.let {
@@ -214,41 +235,239 @@ private fun statusText(active: ActiveMode?) = when (active) {
     null -> "Opening camera…"
 }
 
-/**
- * Both PreviewViews stay at the same place in the composition while the layout
- * switches between picture-in-picture and split, so the views (and their camera
- * streams) are never torn down when you toggle.
- */
+/** Layout chooser shown under the top bar in Dual mode. */
 @Composable
-private fun DualPreview(backView: PreviewView, frontView: PreviewView, layout: DualLayout, sequential: Boolean) {
+private fun DualToolbar(vm: AppViewModel) {
     val p = LocalDeviceProfile.current
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val split = layout == DualLayout.SPLIT
-        val half = maxHeight / 2
-        val pipW = maxWidth * p.pipWidth
-        val pipH = pipW * 4f / 3f
-
-        val backMod = if (split) Modifier.align(Alignment.TopCenter).fillMaxWidth().height(half - 1.dp)
-        else Modifier.fillMaxSize()
-        val frontMod = if (split) Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(half - 1.dp)
-        else Modifier.align(Alignment.TopEnd).padding(12.dp).size(pipW, pipH)
-            .clip(RoundedCornerShape(14.dp)).border(2.dp, Color.White, RoundedCornerShape(14.dp))
-
-        Box(backMod) {
-            AndroidView({ backView }, Modifier.fillMaxSize())
-            LensTag("BACK", Modifier.align(if (split) Alignment.TopStart else Alignment.BottomStart))
-        }
-        Box(frontMod.background(Color(0xFF0A0A0A))) {
-            AndroidView({ frontView }, Modifier.fillMaxSize())
-            if (sequential) {
-                Text(
-                    "Front photo is taken\nright after the back one",
-                    color = TextMuted, fontSize = 11.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.align(Alignment.Center).padding(6.dp),
+    val options = listOf(
+        Triple(DualLayout.SIDE_BY_SIDE, "Side by side", Icons.Filled.ViewColumn),
+        Triple(DualLayout.TOP_BOTTOM, "Top / bottom", Icons.Filled.ViewAgenda),
+        Triple(DualLayout.PIP, "Picture in picture", Icons.Filled.PictureInPicture),
+    )
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SingleChoiceSegmentedButtonRow(Modifier.weight(1f)) {
+            options.forEachIndexed { i, (layout, label, icon) ->
+                SegmentedButton(
+                    selected = vm.dualLayout == layout,
+                    onClick = { vm.chooseDualLayout(layout) },
+                    shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                    icon = {},
+                    label = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp))
+                            // Phones only have room for the icons; tablets get the words too.
+                            if (p.deviceClass != DeviceClass.PHONE) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(label, fontSize = p.bodySize * 0.85f, maxLines = 1)
+                            }
+                        }
+                    },
                 )
             }
-            LensTag("FRONT", Modifier.align(Alignment.BottomStart))
         }
+        Spacer(Modifier.width(8.dp))
+        FilledTonalButton(onClick = vm::swapDualCameras) {
+            Icon(
+                if (vm.dualLayout == DualLayout.TOP_BOTTOM) Icons.Filled.SwapVert else Icons.Filled.SwapHoriz,
+                contentDescription = "Swap cameras",
+            )
+            if (p.deviceClass != DeviceClass.PHONE) {
+                Spacer(Modifier.width(6.dp))
+                Text("Swap", fontSize = p.bodySize * 0.85f)
+            }
+        }
+    }
+}
+
+/**
+ * Front + back previews in the chosen layout:
+ * - Side by side / Top-bottom: drag the divider to resize (25–75%), double-tap it to reset to half.
+ * - Picture in picture: drag the small window anywhere; it snaps to the nearer side.
+ *
+ * Each PreviewView stays at the same place in the composition whatever the layout,
+ * and only its position and size change, so switching or dragging never restarts a
+ * camera stream (that is what kept the old Kivy app flickering).
+ */
+@Composable
+private fun DualPreview(
+    backView: PreviewView,
+    frontView: PreviewView,
+    vm: AppViewModel,
+    sequential: Boolean,
+    onFocus: (Lens, Float, Float) -> Unit,
+) {
+    val p = LocalDeviceProfile.current
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF2A2D35))) {
+        val w = constraints.maxWidth.toFloat()
+        val h = constraints.maxHeight.toFloat()
+        val gap = with(density) { 3.dp.toPx() }
+        val margin = with(density) { 12.dp.toPx() }
+        val layout = vm.dualLayout
+        val ratio = vm.splitRatio
+
+        // The PiP window keeps the 4:3 sensor shape and never leaves the preview area.
+        val pipW = w * p.pipWidth
+        val pipH = (pipW * 4f / 3f).coerceAtMost(h - 2 * margin)
+        val pipFreeX = (w - pipW - 2 * margin).coerceAtLeast(1f)
+        val pipFreeY = (h - pipH - 2 * margin).coerceAtLeast(1f)
+
+        val first: Rect
+        val second: Rect
+        when (layout) {
+            DualLayout.SIDE_BY_SIDE -> {
+                val split = w * ratio
+                first = Rect(0f, 0f, split - gap / 2, h)
+                second = Rect(split + gap / 2, 0f, w, h)
+            }
+            DualLayout.TOP_BOTTOM -> {
+                val split = h * ratio
+                first = Rect(0f, 0f, w, split - gap / 2)
+                second = Rect(0f, split + gap / 2, w, h)
+            }
+            DualLayout.PIP -> {
+                val x = margin + pipFreeX * vm.pipX
+                val y = margin + pipFreeY * vm.pipY
+                first = Rect(0f, 0f, w, h)
+                second = Rect(x, y, x + pipW, y + pipH)
+            }
+        }
+        val pip = layout == DualLayout.PIP
+        val backRect = if (vm.dualSwapped) second else first
+        val frontRect = if (vm.dualSwapped) first else second
+
+        val dragPip: (Offset) -> Unit = { d ->
+            vm.pipX = (vm.pipX + d.x / pipFreeX).coerceIn(0f, 1f)
+            vm.pipY = (vm.pipY + d.y / pipFreeY).coerceIn(0f, 1f)
+        }
+        val endPipDrag = {
+            vm.pipX = if (vm.pipX < 0.5f) 0f else 1f // snap to the nearer side
+            vm.saveDualLayout()
+        }
+
+        CameraPane(
+            backView, backRect, Lens.BACK, "BACK", note = null,
+            isPip = pip && vm.dualSwapped, onPipDrag = dragPip, onPipDragEnd = endPipDrag, onFocus = onFocus,
+        )
+        CameraPane(
+            frontView, frontRect, Lens.FRONT, "FRONT",
+            note = if (sequential) "Front photo is taken\nright after the back one" else null,
+            isPip = pip && !vm.dualSwapped, onPipDrag = dragPip, onPipDragEnd = endPipDrag, onFocus = onFocus,
+        )
+
+        if (!pip) {
+            SplitHandle(
+                vertical = layout == DualLayout.SIDE_BY_SIDE,
+                position = if (layout == DualLayout.SIDE_BY_SIDE) w * ratio else h * ratio,
+                onDrag = { delta ->
+                    val total = if (layout == DualLayout.SIDE_BY_SIDE) w else h
+                    vm.splitRatio = (vm.splitRatio + delta / total).coerceIn(0.25f, 0.75f)
+                },
+                onDragEnd = vm::saveDualLayout,
+                onReset = {
+                    vm.splitRatio = 0.5f
+                    vm.saveDualLayout()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CameraPane(
+    view: PreviewView,
+    rect: Rect,
+    lens: Lens,
+    label: String,
+    note: String?,
+    isPip: Boolean,
+    onPipDrag: (Offset) -> Unit,
+    onPipDragEnd: () -> Unit,
+    onFocus: (Lens, Float, Float) -> Unit,
+) {
+    val density = LocalDensity.current
+    val drag by rememberUpdatedState(onPipDrag)
+    val dragEnd by rememberUpdatedState(onPipDragEnd)
+    val focus by rememberUpdatedState(onFocus)
+    val shape = if (isPip) RoundedCornerShape(14.dp) else RectangleShape
+    Box(
+        Modifier
+            .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
+            .size(with(density) { rect.width.coerceAtLeast(0f).toDp() }, with(density) { rect.height.coerceAtLeast(0f).toDp() })
+            .zIndex(if (isPip) 1f else 0f)
+            .shadow(if (isPip) 8.dp else 0.dp, shape)
+            .clip(shape)
+            .background(Color(0xFF0A0A0A))
+            .then(if (isPip) Modifier.border(2.dp, Color.White, shape) else Modifier),
+    ) {
+        AndroidView({ view }, Modifier.fillMaxSize())
+        note?.let {
+            Text(
+                it, color = TextMuted, fontSize = 11.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.Center).padding(6.dp),
+            )
+        }
+        LensTag(label, Modifier.align(Alignment.TopStart))
+        if (isPip) {
+            // Sits on top of the small preview: drag moves the window, tap still focuses.
+            Box(
+                Modifier.fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectDragGestures(onDragEnd = { dragEnd() }, onDragCancel = { dragEnd() }) { change, amount ->
+                            change.consume()
+                            drag(amount)
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures { pos -> focus(lens, pos.x, pos.y) }
+                    },
+            )
+        }
+    }
+}
+
+/** The bar between the two panes; drag to resize, double-tap to go back to half and half. */
+@Composable
+private fun SplitHandle(
+    vertical: Boolean,
+    position: Float,
+    onDrag: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onReset: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val touch = 32.dp
+    val touchPx = with(density) { touch.toPx() }
+    val dragCb by rememberUpdatedState(onDrag)
+    val endCb by rememberUpdatedState(onDragEnd)
+    val resetCb by rememberUpdatedState(onReset)
+    Box(
+        Modifier
+            .offset {
+                val o = (position - touchPx / 2).roundToInt()
+                if (vertical) IntOffset(o, 0) else IntOffset(0, o)
+            }
+            .then(if (vertical) Modifier.width(touch).fillMaxHeight() else Modifier.height(touch).fillMaxWidth())
+            .zIndex(2f)
+            .pointerInput(vertical) {
+                detectDragGestures(onDragEnd = { endCb() }, onDragCancel = { endCb() }) { change, amount ->
+                    change.consume()
+                    dragCb(if (vertical) amount.x else amount.y)
+                }
+            }
+            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { resetCb() }) },
+        contentAlignment = Alignment.Center,
+    ) {
+        // Grip pill so it's obvious the bar can be dragged.
+        Box(
+            Modifier
+                .then(if (vertical) Modifier.size(6.dp, 48.dp) else Modifier.size(48.dp, 6.dp))
+                .shadow(4.dp, CircleShape)
+                .background(Color.White, CircleShape),
+        )
     }
 }
 

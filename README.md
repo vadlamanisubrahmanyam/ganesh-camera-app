@@ -10,8 +10,13 @@ version, which is kept in [`legacy-kivy/`](legacy-kivy/) for reference only.
 - **Home:** Back Camera, Front Camera, Dual Camera, Last photos, Exit App.
   The Dual button says what this device supports (see below).
 - **Camera:** live preview, tap to focus, big shutter button, last-photo thumbnail,
-  Share last, Home. In Dual mode a button switches between picture-in-picture
-  (selfie in a corner) and split screen.
+  Share last, Home.
+- **Dual layouts** (chooser under the top bar; your choice is remembered):
+  - **Side by side** or **Top / bottom**: drag the white grip on the divider to give
+    either camera more room (25–75%); double-tap the grip to go back to half and half.
+  - **Picture in picture**: one camera full screen, the other in a small window you can
+    drag anywhere; it snaps to the nearer side when you let go.
+  - **Swap** puts the front camera first (left, top, or full screen) instead of the back.
 - **Photos:** the photo(s) just taken (Back and Front labelled after a Dual capture),
   with WhatsApp, Gmail and More (any app) sharing. Two photos are shared together.
 - Photos are JPEGs in **Pictures/GaneshCamera** and show up in Gallery immediately.

@@ -1,8 +1,10 @@
 package com.subbu.ganeshcamera
 
 import android.app.Application
+import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -20,7 +22,7 @@ sealed interface Screen {
     data object Photos : Screen
 }
 
-enum class DualLayout { PIP, SPLIT }
+enum class DualLayout { SIDE_BY_SIDE, TOP_BOTTOM, PIP }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     var screen by mutableStateOf<Screen>(Screen.Home)
@@ -29,8 +31,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var lastShots by mutableStateOf<List<Shot>>(emptyList())
         private set
-    var dualLayout by mutableStateOf(DualLayout.PIP)
     private var lastMode = CameraMode.BACK
+
+    // ---- Dual layout, remembered between launches ----
+    private val prefs = app.getSharedPreferences("dual_layout", Context.MODE_PRIVATE)
+
+    var dualLayout by mutableStateOf(
+        runCatching { DualLayout.valueOf(prefs.getString("layout", null)!!) }.getOrDefault(DualLayout.TOP_BOTTOM)
+    )
+        private set
+    /** Share of the space the first pane takes in side-by-side / top-bottom (0.25..0.75). */
+    var splitRatio by mutableFloatStateOf(prefs.getFloat("ratio", 0.5f))
+    /** Picture-in-picture window position as fractions of the free space (0 = left/top, 1 = right/bottom). */
+    var pipX by mutableFloatStateOf(prefs.getFloat("pipX", 1f))
+    var pipY by mutableFloatStateOf(prefs.getFloat("pipY", 0f))
+    /** false: back camera first (left / top / big); true: front camera first. */
+    var dualSwapped by mutableStateOf(prefs.getBoolean("swapped", false))
+        private set
+
+    fun chooseDualLayout(layout: DualLayout) {
+        dualLayout = layout
+        saveDualLayout()
+    }
+
+    fun swapDualCameras() {
+        dualSwapped = !dualSwapped
+        saveDualLayout()
+    }
+
+    fun saveDualLayout() {
+        prefs.edit()
+            .putString("layout", dualLayout.name)
+            .putFloat("ratio", splitRatio)
+            .putFloat("pipX", pipX)
+            .putFloat("pipY", pipY)
+            .putBoolean("swapped", dualSwapped)
+            .apply()
+    }
 
     init {
         viewModelScope.launch {
