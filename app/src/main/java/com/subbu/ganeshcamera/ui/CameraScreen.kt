@@ -48,6 +48,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.layout.onSizeChanged
+import com.subbu.ganeshcamera.camera.DualSpec
+import com.subbu.ganeshcamera.camera.dualRects
 import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 import androidx.compose.material3.CircularProgressIndicator
@@ -99,6 +103,8 @@ fun CameraScreen(mode: CameraMode, vm: AppViewModel) {
     var active by remember { mutableStateOf<ActiveMode?>(null) }
     var busyText by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var previewSize by remember { mutableStateOf(IntSize.Zero) }
+    val dualSpec = rememberDualSpec(vm, previewSize.width, previewSize.height)
 
     LaunchedEffect(mode) {
         try {
@@ -136,7 +142,9 @@ fun CameraScreen(mode: CameraMode, vm: AppViewModel) {
         busyText = "Saving…"
         scope.launch {
             try {
-                val shots = engine.capture { stage -> busyText = stage }
+                // Dual: one photo, laid out exactly like the preview at this moment.
+                val spec = dualSpec.takeIf { previewSize != IntSize.Zero }
+                val shots = engine.capture(spec) { stage -> busyText = stage }
                 vm.onCaptured(shots)
             } catch (e: Exception) {
                 Toast.makeText(context, "Capture failed: ${e.message}", Toast.LENGTH_LONG).show()
@@ -169,7 +177,7 @@ fun CameraScreen(mode: CameraMode, vm: AppViewModel) {
         if (isDual) DualToolbar(vm)
 
         // ---- preview ----
-        Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black)) {
+        Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black).onSizeChanged { previewSize = it }) {
             when (active) {
                 ActiveMode.BACK -> AndroidView({ backView }, Modifier.fillMaxSize())
                 ActiveMode.FRONT -> AndroidView({ frontView }, Modifier.fillMaxSize())
@@ -282,6 +290,29 @@ private fun DualToolbar(vm: AppViewModel) {
     }
 }
 
+// Dual layout measurements on screen; the saved photo scales them with its size.
+private val DUAL_GAP = 3.dp
+private val DUAL_MARGIN = 12.dp
+private val DUAL_CORNER = 14.dp
+private val DUAL_BORDER = 2.dp
+
+@Composable
+private fun rememberDualSpec(vm: AppViewModel, width: Int, height: Int): DualSpec {
+    val p = LocalDeviceProfile.current
+    val density = LocalDensity.current
+    return with(density) {
+        DualSpec(
+            layout = vm.dualLayout, ratio = vm.splitRatio, pipX = vm.pipX, pipY = vm.pipY,
+            swapped = vm.dualSwapped, pipWidth = p.pipWidth,
+            viewWidth = width, viewHeight = height,
+            gapPx = DUAL_GAP.toPx(), marginPx = DUAL_MARGIN.toPx(),
+            cornerPx = DUAL_CORNER.toPx(), borderPx = DUAL_BORDER.toPx(),
+        )
+    }
+}
+
+private fun android.graphics.RectF.toComposeRect() = Rect(left, top, right, bottom)
+
 /**
  * Front + back previews in the chosen layout:
  * - Side by side / Top-bottom: drag the divider to resize (25–75%), double-tap it to reset to half.
@@ -299,49 +330,21 @@ private fun DualPreview(
     sequential: Boolean,
     onFocus: (Lens, Float, Float) -> Unit,
 ) {
-    val p = LocalDeviceProfile.current
-    val density = LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF2A2D35))) {
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
-        val gap = with(density) { 3.dp.toPx() }
-        val margin = with(density) { 12.dp.toPx() }
         val layout = vm.dualLayout
         val ratio = vm.splitRatio
 
-        // The PiP window keeps the 4:3 sensor shape and never leaves the preview area.
-        val pipW = w * p.pipWidth
-        val pipH = (pipW * 4f / 3f).coerceAtMost(h - 2 * margin)
-        val pipFreeX = (w - pipW - 2 * margin).coerceAtLeast(1f)
-        val pipFreeY = (h - pipH - 2 * margin).coerceAtLeast(1f)
-
-        val first: Rect
-        val second: Rect
-        when (layout) {
-            DualLayout.SIDE_BY_SIDE -> {
-                val split = w * ratio
-                first = Rect(0f, 0f, split - gap / 2, h)
-                second = Rect(split + gap / 2, 0f, w, h)
-            }
-            DualLayout.TOP_BOTTOM -> {
-                val split = h * ratio
-                first = Rect(0f, 0f, w, split - gap / 2)
-                second = Rect(0f, split + gap / 2, w, h)
-            }
-            DualLayout.PIP -> {
-                val x = margin + pipFreeX * vm.pipX
-                val y = margin + pipFreeY * vm.pipY
-                first = Rect(0f, 0f, w, h)
-                second = Rect(x, y, x + pipW, y + pipH)
-            }
-        }
+        // Same geometry the saved Dual photo uses, so the photo matches the screen.
+        val rects = dualRects(rememberDualSpec(vm, constraints.maxWidth, constraints.maxHeight), w, h)
         val pip = layout == DualLayout.PIP
-        val backRect = if (vm.dualSwapped) second else first
-        val frontRect = if (vm.dualSwapped) first else second
+        val backRect = rects.back.toComposeRect()
+        val frontRect = rects.front.toComposeRect()
 
         val dragPip: (Offset) -> Unit = { d ->
-            vm.pipX = (vm.pipX + d.x / pipFreeX).coerceIn(0f, 1f)
-            vm.pipY = (vm.pipY + d.y / pipFreeY).coerceIn(0f, 1f)
+            vm.pipX = (vm.pipX + d.x / rects.pipFreeX).coerceIn(0f, 1f)
+            vm.pipY = (vm.pipY + d.y / rects.pipFreeY).coerceIn(0f, 1f)
         }
         val endPipDrag = {
             vm.pipX = if (vm.pipX < 0.5f) 0f else 1f // snap to the nearer side

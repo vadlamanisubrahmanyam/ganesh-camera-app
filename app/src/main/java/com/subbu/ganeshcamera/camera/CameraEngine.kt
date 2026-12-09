@@ -3,12 +3,17 @@ package com.subbu.ganeshcamera.camera
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.Matrix
 import android.media.MediaActionSound
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
+import android.view.Surface
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
@@ -16,6 +21,7 @@ import androidx.camera.core.ConcurrentCamera
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.MeteringPoint
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
@@ -26,22 +32,32 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Observer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.max
 
 private const val TAG = "CameraEngine"
 
-/** Folder under Pictures/ where photos land; visible in Gallery right away. */
-const val PHOTO_FOLDER = "Pictures/GaneshCamera"
+/**
+ * The phone's own camera folder, so photos show in the main Gallery / Google Photos
+ * view next to the built-in camera's. File names start with GANESH_ to tell them apart.
+ */
+const val PHOTO_FOLDER = "DCIM/Camera"
+
+/** Longest side each camera frame is decoded at for the combined Dual photo. */
+private const val DUAL_FRAME_MAX = 2560
 
 enum class CameraMode { BACK, FRONT, DUAL }
 
@@ -60,7 +76,7 @@ data class CameraCapabilities(val hasBack: Boolean, val hasFront: Boolean, val d
 /** What actually got bound, which can be less than what was asked for. */
 enum class ActiveMode { BACK, FRONT, DUAL_SIMULTANEOUS, DUAL_SEQUENTIAL }
 
-enum class Lens(val label: String) { BACK("Back"), FRONT("Front") }
+enum class Lens(val label: String) { BACK("Back"), FRONT("Front"), DUAL("Dual") }
 
 data class Shot(val lens: Lens, val uri: Uri)
 
@@ -157,8 +173,11 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
             }
         }
         activeMode = result
+        applyRotation()
         return result
     }
+
+    private val isDual get() = activeMode == ActiveMode.DUAL_SIMULTANEOUS || activeMode == ActiveMode.DUAL_SEQUENTIAL
 
     private fun bindBack(p: ProcessCameraProvider) {
         backCamera = p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, backPreview, backCapture)
@@ -191,10 +210,21 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
             false
         }
 
+    private var deviceRotation = Surface.ROTATION_0
+
     /** Called from an orientation listener so photos taken sideways are saved upright. */
     fun setDeviceRotation(rotation: Int) {
-        backCapture.targetRotation = rotation
-        frontCapture.targetRotation = rotation
+        deviceRotation = rotation
+        applyRotation()
+    }
+
+    private fun applyRotation() {
+        // Single camera: CameraX turns the photo for the phone's tilt.
+        // Dual: frames are taken as the (portrait) screen shows them, combined in the
+        // on-screen layout, and the finished picture is turned for the tilt instead.
+        val r = if (isDual) Surface.ROTATION_0 else deviceRotation
+        backCapture.targetRotation = r
+        frontCapture.targetRotation = r
     }
 
     fun focus(lens: Lens, point: MeteringPoint) {
@@ -202,28 +232,61 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
         camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(point).build())
     }
 
-    /** Takes the photo(s) for the active mode and saves them as JPEGs in [PHOTO_FOLDER]. */
-    suspend fun capture(onStage: (String) -> Unit = {}): List<Shot> {
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+    private fun stamp() = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
+    /**
+     * Takes the photo for the active mode and saves it as a JPEG in [PHOTO_FOLDER].
+     * In Dual mode [dualSpec] (the on-screen layout) is required, and one combined photo is saved.
+     */
+    suspend fun capture(dualSpec: DualSpec? = null, onStage: (String) -> Unit = {}): List<Shot> {
         sound.play(MediaActionSound.SHUTTER_CLICK)
         return when (activeMode) {
-            ActiveMode.BACK -> listOf(Shot(Lens.BACK, backCapture.saveTo("IMG_$stamp")))
-            ActiveMode.FRONT -> listOf(Shot(Lens.FRONT, frontCapture.saveTo("IMG_$stamp")))
-            ActiveMode.DUAL_SIMULTANEOUS -> coroutineScope {
-                // Both shutters fire together: same moment, two photos.
-                val back = async { backCapture.saveTo("IMG_${stamp}_back") }
-                val front = async { frontCapture.saveTo("IMG_${stamp}_front") }
-                listOf(Shot(Lens.BACK, back.await()), Shot(Lens.FRONT, front.await()))
-            }
-            ActiveMode.DUAL_SEQUENTIAL -> captureSequential(stamp, onStage)
+            ActiveMode.BACK -> listOf(Shot(Lens.BACK, backCapture.saveTo("GANESH_${stamp()}")))
+            ActiveMode.FRONT -> listOf(Shot(Lens.FRONT, frontCapture.saveTo("GANESH_${stamp()}")))
+            ActiveMode.DUAL_SIMULTANEOUS, ActiveMode.DUAL_SEQUENTIAL ->
+                listOf(captureDual(requireNotNull(dualSpec) { "Dual layout missing" }, onStage))
             null -> emptyList()
         }
     }
 
-    private suspend fun captureSequential(stamp: String, onStage: (String) -> Unit): List<Shot> {
-        val p = provider ?: return emptyList()
+    private suspend fun captureDual(spec: DualSpec, onStage: (String) -> Unit): Shot {
+        val stamp = stamp()
+        // Read the tilt now: the phone may move while the photo is being put together.
+        val turn = when (deviceRotation) {
+            Surface.ROTATION_90 -> 270
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 90
+            else -> 0
+        }
+        val (back, front) = if (activeMode == ActiveMode.DUAL_SIMULTANEOUS) {
+            coroutineScope {
+                // Both shutters fire together: same moment, one picture.
+                val b = async { backCapture.takeFrame(mirror = false) }
+                val f = async { frontCapture.takeFrame(mirror = true) }
+                b.await() to f.await()
+            }
+        } else {
+            sequentialFrames(onStage)
+        }
+        onStage("Saving…")
+        val uri = withContext(Dispatchers.Default) {
+            val combined = composeDual(back, front, spec, turn)
+            back.recycle()
+            front.recycle()
+            try {
+                saveJpeg(combined, "GANESH_${stamp}_dual")
+            } finally {
+                combined.recycle()
+            }
+        }
+        return Shot(Lens.DUAL, uri)
+    }
+
+    /** One camera at a time: back frame, switch to the front camera, front frame, switch back. */
+    private suspend fun sequentialFrames(onStage: (String) -> Unit): Pair<Bitmap, Bitmap> {
+        val p = provider ?: error("Camera not started")
         onStage("Back photo…")
-        val back = backCapture.saveTo("IMG_${stamp}_back")
+        val back = backCapture.takeFrame(mirror = false)
         onStage("Switching to front camera…")
         p.unbindAll()
         try {
@@ -232,12 +295,84 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
             delay(600) // let exposure and white balance settle on the new camera
             onStage("Front photo…")
             sound.play(MediaActionSound.SHUTTER_CLICK)
-            val front = frontCapture.saveTo("IMG_${stamp}_front")
-            return listOf(Shot(Lens.BACK, back), Shot(Lens.FRONT, front))
+            return back to frontCapture.takeFrame(mirror = true)
+        } catch (e: Throwable) {
+            back.recycle()
+            throw e
         } finally {
             p.unbindAll()
             frontCamera = null
             bindBack(p)
+        }
+    }
+
+    /**
+     * Captures one frame into memory, upright as the portrait screen shows it.
+     * The front frame is mirrored to match its (mirrored) preview, so the combined
+     * photo looks exactly like the screen did.
+     */
+    private suspend fun ImageCapture.takeFrame(mirror: Boolean): Bitmap = suspendCancellableCoroutine { cont ->
+        takePicture(Dispatchers.IO.asExecutor(), object : ImageCapture.OnImageCapturedCallback() {
+            override fun onCaptureSuccess(image: ImageProxy) {
+                try {
+                    cont.resume(image.toUprightBitmap(mirror))
+                } catch (e: Throwable) {
+                    cont.resumeWithException(e)
+                } finally {
+                    image.close()
+                }
+            }
+
+            override fun onError(exception: ImageCaptureException) {
+                cont.resumeWithException(exception)
+            }
+        })
+    }
+
+    private fun ImageProxy.toUprightBitmap(mirror: Boolean): Bitmap {
+        val raw = if (format == ImageFormat.JPEG) {
+            val buffer = planes[0].buffer
+            val bytes = ByteArray(buffer.remaining()).also { buffer.get(it) }
+            // Decode at a reduced size: two full-resolution frames would waste memory.
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= DUAL_FRAME_MAX) sample *= 2
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: error("Could not read the camera frame")
+        } else {
+            toBitmap()
+        }
+        val matrix = Matrix().apply {
+            postRotate(imageInfo.rotationDegrees.toFloat())
+            if (mirror) postScale(-1f, 1f)
+        }
+        if (matrix.isIdentity) return raw
+        val upright = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+        if (upright !== raw) raw.recycle()
+        return upright
+    }
+
+    /** Writes [bitmap] as a JPEG into [PHOTO_FOLDER]; it appears in Gallery once complete. */
+    private fun saveJpeg(bitmap: Bitmap, name: String): Uri {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, PHOTO_FOLDER)
+            put(MediaStore.MediaColumns.DATE_TAKEN, System.currentTimeMillis())
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("Could not create the photo in Gallery")
+        try {
+            resolver.openOutputStream(uri)?.use { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+                ?: error("Could not write the photo")
+            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            return uri
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            throw e
         }
     }
 

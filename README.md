@@ -17,9 +17,12 @@ version, which is kept in [`legacy-kivy/`](legacy-kivy/) for reference only.
   - **Picture in picture**: one camera full screen, the other in a small window you can
     drag anywhere; it snaps to the nearer side when you let go.
   - **Swap** puts the front camera first (left, top, or full screen) instead of the back.
-- **Photos:** the photo(s) just taken (Back and Front labelled after a Dual capture),
-  with WhatsApp, Gmail and More (any app) sharing. Two photos are shared together.
-- Photos are JPEGs in **Pictures/GaneshCamera** and show up in Gallery immediately.
+  - **A Dual capture saves ONE photo** laid out exactly like the screen at that moment
+    (same layout, divider position, window position and swap; the selfie mirrored as on
+    screen). If the phone is held sideways, the whole picture is turned upright.
+- **Photos:** the photo just taken, with WhatsApp, Gmail and More (any app) sharing.
+- Photos are JPEGs in the phone's camera folder **DCIM/Camera**, named `GANESH_…`, so they
+  show in the main Gallery / Google Photos view right away and stay there permanently.
 - Layout adapts to phones, small tablets (Tab A7 Lite) and large tablets (Tab A7) through
   the profiles in `app/src/main/java/com/subbu/ganeshcamera/ui/DeviceProfile.kt`;
   add a profile there to support a new kind of device.
@@ -28,8 +31,8 @@ version, which is kept in [`legacy-kivy/`](legacy-kivy/) for reference only.
 
 | Device | What Dual does |
 |---|---|
-| Supports concurrent camera (Android 11+ feature, hardware-dependent) | Both cameras live at once; one press saves both photos at the same instant. Status: **Dual · live** |
-| Doesn't support it | Back camera live; one press saves the back photo, switches to the front camera, and saves the selfie about a second later. Status: **Dual · back, then front** |
+| Supports concurrent camera (Android 11+ feature, hardware-dependent) | Both cameras live at once; one press captures both at the same instant and saves the combined photo. Status: **Dual · live** |
+| Doesn't support it | Back camera live; one press captures the back, switches to the front camera, captures the selfie about a second later, and saves the combined photo. Status: **Dual · back, then front** |
 
 Android 12+ alone does not guarantee concurrent camera; the phone's camera hardware
 and drivers decide. The Home screen tells you which kind your device is.
@@ -63,7 +66,8 @@ app/
     MainActivity.kt         screens + camera permission
     AppViewModel.kt         navigation state, last photos, device capability probe
     Sharing.kt              WhatsApp / Gmail / chooser sharing of MediaStore photos
-    camera/CameraEngine.kt  CameraX binding: single, concurrent dual, sequential dual
+    camera/CameraEngine.kt  CameraX binding: single, concurrent dual, sequential dual; saving
+    camera/DualComposer.kt  dual layout geometry (shared by preview and photo) + combining
     ui/                     Home, Camera, Photos screens, theme, device profiles
 legacy-kivy/                previous Kivy version (not built)
 scripts/make_keystore.py    regenerate the keystore if ever needed
