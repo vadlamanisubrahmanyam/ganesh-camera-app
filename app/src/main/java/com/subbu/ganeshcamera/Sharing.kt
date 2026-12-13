@@ -8,7 +8,7 @@ import android.net.Uri
 import android.widget.Toast
 
 /**
- * Shares MediaStore photo URIs. No FileProvider is needed: the URIs come from
+ * Shares MediaStore photo and video URIs. No FileProvider is needed: the URIs come from
  * MediaStore and the read grant travels with the intent's ClipData.
  */
 object Sharing {
@@ -21,8 +21,14 @@ object Sharing {
         } else {
             Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
         }
-        intent.type = "image/jpeg"
-        intent.clipData = ClipData.newUri(context.contentResolver, "photo", uris[0]).apply {
+        val types = uris.map { context.contentResolver.getType(it) ?: "image/jpeg" }.distinct()
+        intent.type = when {
+            types.size == 1 -> types[0]
+            types.all { it.startsWith("image/") } -> "image/*"
+            types.all { it.startsWith("video/") } -> "video/*"
+            else -> "*/*"
+        }
+        intent.clipData = ClipData.newUri(context.contentResolver, "media", uris[0]).apply {
             uris.drop(1).forEach { addItem(ClipData.Item(it)) }
         }
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -31,7 +37,7 @@ object Sharing {
 
     fun shareAny(context: Context, uris: List<Uri>) {
         if (uris.isEmpty()) return
-        val title = if (uris.size == 1) "Share photo" else "Share ${uris.size} photos"
+        val title = if (uris.size == 1) "Share" else "Share ${uris.size} items"
         context.startActivity(Intent.createChooser(intentFor(context, uris), title))
     }
 
@@ -48,5 +54,16 @@ object Sharing {
         }
         Toast.makeText(context, "$appName is not installed", Toast.LENGTH_SHORT).show()
         shareAny(context, uris)
+    }
+
+    /** Opens a photo or video in the phone's viewer / player. */
+    fun open(context: Context, uri: Uri) {
+        val type = context.contentResolver.getType(uri) ?: "image/*"
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "No app can open this", Toast.LENGTH_SHORT).show()
+        }
     }
 }

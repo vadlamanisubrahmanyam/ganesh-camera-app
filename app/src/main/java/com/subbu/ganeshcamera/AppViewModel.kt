@@ -14,6 +14,8 @@ import com.subbu.ganeshcamera.camera.CameraMode
 import com.subbu.ganeshcamera.camera.DualSupport
 import com.subbu.ganeshcamera.camera.Shot
 import com.subbu.ganeshcamera.camera.probeCapabilities
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 
 sealed interface Screen {
@@ -32,6 +34,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var lastShots by mutableStateOf<List<Shot>>(emptyList())
         private set
     private var lastMode = CameraMode.BACK
+
+    /** Flash, timer, photo shape, grid, ... from the camera's settings bar. */
+    val settings = CameraSettings(app)
+
+    private val _shutterPresses = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** Volume-key presses while the camera is open. */
+    val shutterPresses: SharedFlow<Unit> = _shutterPresses
+
+    fun pressShutter() {
+        _shutterPresses.tryEmit(Unit)
+    }
 
     // ---- Dual layout, remembered between launches ----
     private val prefs = app.getSharedPreferences("dual_layout", Context.MODE_PRIVATE)

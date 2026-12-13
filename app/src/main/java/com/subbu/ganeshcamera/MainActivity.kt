@@ -3,11 +3,13 @@ package com.subbu.ganeshcamera
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -26,7 +28,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.Coil
+import coil.ImageLoader
+import coil.decode.VideoFrameDecoder
 import com.subbu.ganeshcamera.camera.CameraMode
 import com.subbu.ganeshcamera.ui.Bg
 import com.subbu.ganeshcamera.ui.CameraScreen
@@ -37,14 +41,30 @@ import com.subbu.ganeshcamera.ui.PhotosScreen
 import com.subbu.ganeshcamera.ui.currentDeviceProfile
 
 class MainActivity : ComponentActivity() {
+    private val vm: AppViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Thumbnails for videos as well as photos.
+        Coil.setImageLoader(
+            ImageLoader.Builder(this).components { add(VideoFrameDecoder.Factory()) }.build()
+        )
         setContent {
             GaneshTheme {
-                AppRoot(viewModel(), onExit = { finishAndRemoveTask() })
+                AppRoot(vm, onExit = { finishAndRemoveTask() })
             }
         }
+    }
+
+    /** Volume up / down take the photo (or start / stop a video) while the camera is open. */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val volume = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (volume && vm.screen is Screen.Camera) {
+            if (event.repeatCount == 0) vm.pressShutter()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 }
 
