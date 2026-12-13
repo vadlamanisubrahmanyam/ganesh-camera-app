@@ -668,7 +668,7 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
         )
     }
 
-    fun setPro(settings: ProSettings) {
+    fun updatePro(settings: ProSettings) {
         pro = settings
         applyPro()
     }

@@ -28,8 +28,24 @@ version, which is kept in [`legacy-kivy/`](legacy-kivy/) for reference only.
   - **A Dual capture saves ONE photo** laid out exactly like the screen at that moment
     (same layout, divider position, window position and swap; the selfie mirrored as on
     screen). If the phone is held sideways, the whole picture is turned upright.
-- **Photos:** the photo just taken, with WhatsApp, Gmail and More (any app) sharing.
-- Photos are JPEGs in the phone's camera folder **DCIM/Camera**, named `GANESH_…`, so they
+- **Camera modes** (strip above the shutter; only what the phone supports is shown):
+  - **Photo**, **Video** (sound, zoom while recording), **Pro** (ISO, shutter speed,
+    white balance, manual focus), **Panorama** (back camera: tap, turn slowly right,
+    tap to finish), **Slow-mo** (real high-speed capture, if the camera offers it),
+    **Hyperlapse** (×8 sped-up video), **QR scan** (Open / Copy / Share).
+  - **Portrait**, **Night**, **HDR**, **Retouch**: the phone maker's own processing
+    (CameraX extensions), in Back / Front mode only, where the phone offers them.
+  - Dual mode offers **Photo** and, on phones that run both cameras at once, **Video**
+    (one camera full frame, the other in a small window; Swap in the top bar).
+- **Settings bar** (remembered): flash (off / auto / on / torch; selfies use a white
+  screen flash), timer 3 s / 10 s, photo shape 3:4 / 9:16 / 1:1 / Full, hi-res, brightness
+  slider, colour filters (live on the preview), grid, level, location tag.
+- **Shutter:** tap; hold for a burst of up to 30 photos (Photo mode); the **volume
+  keys** also work as the shutter. Press and hold on the preview to lock focus and
+  exposure (AE/AF); tap again to unlock.
+- **Photos:** what was just taken (photo, video or a burst grid); tap to open it full
+  screen; WhatsApp, Gmail and More (any app) sharing.
+- Photos (JPEG) and videos (MP4) go to the phone's camera folder **DCIM/Camera**, named `GANESH_…`, so they
   show in the main Gallery / Google Photos view right away and stay there permanently.
 - Layout adapts to phones, small tablets (Tab A7 Lite) and large tablets (Tab A7) through
   the profiles in `app/src/main/java/com/subbu/ganeshcamera/ui/DeviceProfile.kt`;
@@ -54,6 +70,12 @@ and drivers decide. The Home screen tells you which kind your device is.
   or copied through Kivy's texture every frame, and the two cameras no longer fight
   over the hardware through the deprecated camera API.
 
+## Going back to the stable version
+
+The release before the camera-feature update is tagged **`v2.2-stable`** (dual layouts,
+combined Dual photo, zoom). To rebuild it: on GitHub open **Actions → Build signed APK →
+Run workflow** and pick the tag `v2.2-stable`, or check out the tag and push it as a branch.
+
 ## Getting the APK
 
 1. Commit and push to `main` with GitHub Desktop.
@@ -73,10 +95,16 @@ app/
   src/main/java/com/subbu/ganeshcamera/
     MainActivity.kt         screens + camera permission
     AppViewModel.kt         navigation state, last photos, device capability probe
-    Sharing.kt              WhatsApp / Gmail / chooser sharing of MediaStore photos
-    camera/CameraEngine.kt  CameraX binding: single, concurrent dual, sequential dual; saving
+    CameraSettings.kt       settings-bar choices, remembered between launches
+    Sharing.kt              WhatsApp / Gmail / chooser sharing, open in viewer
+    camera/CameraEngine.kt  CameraX binding for every mode; flash, exposure, Pro; saving
+    camera/Features.kt      modes, flash / shape / timer / filter choices, Pro settings
     camera/DualComposer.kt  dual layout geometry (shared by preview and photo) + combining
-    ui/                     Home, Camera, Photos screens, theme, device profiles
+    camera/Panorama.kt      sweep tracking and stitching
+    camera/Hyperlapse.kt    frame-skipping H.264 encoder
+    camera/QrScanner.kt     QR reading (ZXing)
+    camera/LocationTracker.kt  location for the location tag
+    ui/                     Home, Camera (+ CameraControls), Photos screens, theme, profiles
 legacy-kivy/                previous Kivy version (not built)
 scripts/make_keystore.py    regenerate the keystore if ever needed
 ```

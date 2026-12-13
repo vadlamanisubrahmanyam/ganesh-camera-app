@@ -278,23 +278,23 @@ fun ProPanel(engine: CameraEngine, modifier: Modifier) {
             val isoMax = caps.isoMax ?: 3200
             val isos = listOf(50, 100, 200, 400, 800, 1600, 3200, 6400).filter { it in isoMin..isoMax }
             ChipRow("ISO", listOf("Auto" to null) + isos.map { it.toString() to it }, s.iso) {
-                engine.setPro(s.copy(iso = it))
+                engine.updatePro(s.copy(iso = it))
             }
             val sMin = caps.shutterMinNs ?: 0L
             val sMax = caps.shutterMaxNs ?: Long.MAX_VALUE
             val speeds = SHUTTERS.filter { it.second in sMin..sMax }
             ChipRow("Speed", listOf("Auto" to null) + speeds.map { it.first to it.second }, s.shutterNs) {
-                engine.setPro(s.copy(shutterNs = it))
+                engine.updatePro(s.copy(shutterNs = it))
             }
         } else {
             Text("This camera has no manual ISO / speed", color = TextMuted, fontSize = 12.sp)
         }
-        ChipRow("WB", WHITE_BALANCE, s.wb) { engine.setPro(s.copy(wb = it)) }
+        ChipRow("WB", WHITE_BALANCE, s.wb) { engine.updatePro(s.copy(wb = it)) }
         if (caps.minFocus > 0f) {
             val focus = listOf("∞" to 0f, "3 m" to 0.33f, "1 m" to 1f, "50 cm" to 2f, "20 cm" to 5f)
                 .filter { it.second <= caps.minFocus } + ("Macro" to caps.minFocus)
             ChipRow("Focus", listOf("Auto" to null) + focus.map { it.first to it.second }, s.focus) {
-                engine.setPro(s.copy(focus = it))
+                engine.updatePro(s.copy(focus = it))
             }
         }
     }
