@@ -11,6 +11,14 @@ version, which is kept in [`legacy-kivy/`](legacy-kivy/) for reference only.
   The Dual button says what this device supports (see below).
 - **Camera:** live preview, tap to focus, big shutter button, last-photo thumbnail,
   Share last, Home.
+- **Zoom** for each camera, in Back, Front and Dual modes:
+  - **Pinch** on a preview to zoom that camera (also works on the small
+    picture-in-picture window: one finger moves it, two fingers zoom).
+  - **Zoom buttons** at the bottom of each preview: ultra-wide (e.g. 0.6, only if the
+    phone exposes it), 1×, then 2× / 5× / 10× as the camera supports; the highlighted
+    button shows the exact zoom (e.g. 2.4×). The small PiP window shows a zoom badge.
+  - Zoom happens on the camera, so photos (including the combined Dual photo) are
+    zoomed exactly as previewed. Front cameras with no zoom show no buttons.
 - **Dual layouts** (chooser under the top bar; your choice is remembered):
   - **Side by side** or **Top / bottom**: drag the white grip on the divider to give
     either camera more room (25–75%); double-tap the grip to go back to half and half.

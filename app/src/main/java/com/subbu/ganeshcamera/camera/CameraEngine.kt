@@ -29,7 +29,9 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.core.content.ContextCompat
+import com.google.common.util.concurrent.ListenableFuture
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Observer
 import kotlinx.coroutines.Dispatchers
@@ -181,10 +183,12 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
 
     private fun bindBack(p: ProcessCameraProvider) {
         backCamera = p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, backPreview, backCapture)
+            .also { cam -> cam.whenOpen { syncZoom(Lens.BACK, it) } }
     }
 
     private fun bindFront(p: ProcessCameraProvider) {
         frontCamera = p.bindToLifecycle(owner, CameraSelector.DEFAULT_FRONT_CAMERA, frontPreview, frontCapture)
+            .also { cam -> cam.whenOpen { syncZoom(Lens.FRONT, it) } }
     }
 
     private fun bindConcurrent(p: ProcessCameraProvider, pair: Pair<CameraSelector, CameraSelector>): Boolean =
@@ -200,8 +204,8 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
                 owner,
             )
             val cameras = p.bindToLifecycle(listOf(back, front)).cameras
-            backCamera = cameras.getOrNull(0)
-            frontCamera = cameras.getOrNull(1)
+            backCamera = cameras.getOrNull(0)?.also { cam -> cam.whenOpen { syncZoom(Lens.BACK, it) } }
+            frontCamera = cameras.getOrNull(1)?.also { cam -> cam.whenOpen { syncZoom(Lens.FRONT, it) } }
             true
         } catch (e: Exception) {
             // Some phones list a concurrent pair but reject the stream combination.
@@ -228,8 +232,42 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
     }
 
     fun focus(lens: Lens, point: MeteringPoint) {
-        val camera = if (lens == Lens.BACK) backCamera else frontCamera
-        camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(point).build())
+        cameraOf(lens)?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(point).build())
+    }
+
+    private fun cameraOf(lens: Lens) = if (lens == Lens.FRONT) frontCamera else backCamera
+
+    // ---- Zoom (per camera) ----
+    // The zoom ratio is set on the camera itself, so the preview, the saved photo and
+    // the camera's part of a combined Dual photo are all zoomed the same.
+
+    /** Wanted zoom per camera; observed by the UI. Kept even while a camera is not live. */
+    val zoom = mutableStateMapOf(Lens.BACK to 1f, Lens.FRONT to 1f)
+
+    /** What each camera supports (e.g. 0.6..10 with an ultra-wide lens); known once it has opened. */
+    val zoomRange = mutableStateMapOf<Lens, ClosedFloatingPointRange<Float>>()
+
+    fun setZoom(lens: Lens, ratio: Float): ListenableFuture<Void>? {
+        val r = zoomRange[lens]?.let { ratio.coerceIn(it) } ?: ratio.coerceIn(1f, 10f)
+        zoom[lens] = r
+        return cameraOf(lens)?.cameraControl?.setZoomRatio(r)
+    }
+
+    /** Pinch: multiply the current zoom by [factor]. */
+    fun zoomBy(lens: Lens, factor: Float) {
+        setZoom(lens, (zoom[lens] ?: 1f) * factor)
+    }
+
+    private suspend fun syncZoomNow(lens: Lens, cam: Camera) {
+        cam.cameraInfo.zoomState.value?.let { zoomRange[lens] = it.minZoomRatio..it.maxZoomRatio }
+        runCatching { setZoom(lens, zoom[lens] ?: 1f)?.await() }
+    }
+
+    /** Once a camera is open: learn its zoom range and re-apply the wanted zoom (lost on every rebind). */
+    private fun syncZoom(lens: Lens, cam: Camera) {
+        if (cameraOf(lens) !== cam) return
+        cam.cameraInfo.zoomState.value?.let { zoomRange[lens] = it.minZoomRatio..it.maxZoomRatio }
+        setZoom(lens, zoom[lens] ?: 1f)
     }
 
     private fun stamp() = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -291,7 +329,11 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
         p.unbindAll()
         try {
             bindFront(p)
-            frontCamera?.awaitOpen(3_000)
+            frontCamera?.let { cam ->
+                cam.awaitOpen(3_000)
+                // Apply the front zoom chosen while the front camera wasn't live, and wait for it.
+                syncZoomNow(Lens.FRONT, cam)
+            }
             delay(600) // let exposure and white balance settle on the new camera
             onStage("Front photo…")
             sound.play(MediaActionSound.SHUTTER_CLICK)
@@ -407,6 +449,20 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
             }
         })
     }
+}
+
+/** Runs [action] once, the first time the camera reports OPEN. Main thread only. */
+private fun Camera.whenOpen(action: (Camera) -> Unit) {
+    val cam = this
+    val state = cameraInfo.cameraState
+    state.observeForever(object : Observer<CameraState> {
+        override fun onChanged(value: CameraState) {
+            if (value.type == CameraState.Type.OPEN) {
+                state.removeObserver(this)
+                action(cam)
+            }
+        }
+    })
 }
 
 /** Waits until the camera reports OPEN (or the timeout passes). Must run on the main thread. */

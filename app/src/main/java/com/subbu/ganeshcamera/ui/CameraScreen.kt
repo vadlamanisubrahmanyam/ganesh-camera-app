@@ -54,6 +54,14 @@ import com.subbu.ganeshcamera.camera.DualSpec
 import com.subbu.ganeshcamera.camera.dualRects
 import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
+import android.view.ScaleGestureDetector
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.input.pointer.positionChanged
+import kotlin.math.abs
+import kotlin.math.ceil
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -179,11 +187,13 @@ fun CameraScreen(mode: CameraMode, vm: AppViewModel) {
         // ---- preview ----
         Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black).onSizeChanged { previewSize = it }) {
             when (active) {
-                ActiveMode.BACK -> AndroidView({ backView }, Modifier.fillMaxSize())
-                ActiveMode.FRONT -> AndroidView({ frontView }, Modifier.fillMaxSize())
+                ActiveMode.BACK -> SinglePreview(backView, zoomUiOf(engine, Lens.BACK))
+                ActiveMode.FRONT -> SinglePreview(frontView, zoomUiOf(engine, Lens.FRONT))
                 ActiveMode.DUAL_SIMULTANEOUS, ActiveMode.DUAL_SEQUENTIAL ->
                     DualPreview(
                         backView, frontView, vm,
+                        backZoom = zoomUiOf(engine, Lens.BACK),
+                        frontZoom = zoomUiOf(engine, Lens.FRONT),
                         sequential = active == ActiveMode.DUAL_SEQUENTIAL,
                         onFocus = { lens, x, y ->
                             val view = if (lens == Lens.BACK) backView else frontView
@@ -327,6 +337,8 @@ private fun DualPreview(
     backView: PreviewView,
     frontView: PreviewView,
     vm: AppViewModel,
+    backZoom: ZoomUi,
+    frontZoom: ZoomUi,
     sequential: Boolean,
     onFocus: (Lens, Float, Float) -> Unit,
 ) {
@@ -352,12 +364,13 @@ private fun DualPreview(
         }
 
         CameraPane(
-            backView, backRect, Lens.BACK, "BACK", note = null,
+            backView, backRect, Lens.BACK, "BACK", note = null, zoom = backZoom,
             isPip = pip && vm.dualSwapped, onPipDrag = dragPip, onPipDragEnd = endPipDrag, onFocus = onFocus,
         )
         CameraPane(
             frontView, frontRect, Lens.FRONT, "FRONT",
             note = if (sequential) "Front photo is taken\nright after the back one" else null,
+            zoom = frontZoom,
             isPip = pip && !vm.dualSwapped, onPipDrag = dragPip, onPipDragEnd = endPipDrag, onFocus = onFocus,
         )
 
@@ -386,6 +399,7 @@ private fun CameraPane(
     lens: Lens,
     label: String,
     note: String?,
+    zoom: ZoomUi,
     isPip: Boolean,
     onPipDrag: (Offset) -> Unit,
     onPipDragEnd: () -> Unit,
@@ -395,6 +409,7 @@ private fun CameraPane(
     val drag by rememberUpdatedState(onPipDrag)
     val dragEnd by rememberUpdatedState(onPipDragEnd)
     val focus by rememberUpdatedState(onFocus)
+    val zoomBy by rememberUpdatedState(zoom.by)
     val shape = if (isPip) RoundedCornerShape(14.dp) else RectangleShape
     Box(
         Modifier
@@ -415,19 +430,47 @@ private fun CameraPane(
         }
         LensTag(label, Modifier.align(Alignment.TopStart))
         if (isPip) {
-            // Sits on top of the small preview: drag moves the window, tap still focuses.
+            ZoomBadge(zoom.ratio, Modifier.align(Alignment.BottomEnd))
+            // Sits on top of the small preview: one finger moves the window,
+            // two fingers pinch-zoom its camera, a tap focuses.
             Box(
                 Modifier.fillMaxSize()
                     .pointerInput(Unit) {
-                        detectDragGestures(onDragEnd = { dragEnd() }, onDragCancel = { dragEnd() }) { change, amount ->
-                            change.consume()
-                            drag(amount)
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var dragging = false
+                            var pinching = false
+                            var travel = Offset.Zero
+                            do {
+                                val event = awaitPointerEvent()
+                                if (event.changes.count { it.pressed } >= 2) {
+                                    val factor = event.calculateZoom()
+                                    if (factor != 1f) {
+                                        pinching = true
+                                        zoomBy(factor)
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                } else if (!pinching) {
+                                    val pan = event.calculatePan()
+                                    if (!dragging) {
+                                        travel += pan
+                                        dragging = travel.getDistance() > viewConfiguration.touchSlop
+                                    }
+                                    if (dragging) {
+                                        drag(pan)
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                            if (dragging) dragEnd()
                         }
                     }
                     .pointerInput(Unit) {
                         detectTapGestures { pos -> focus(lens, pos.x, pos.y) }
                     },
             )
+        } else {
+            ZoomButtons(zoom, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
         }
     }
 }
@@ -501,11 +544,102 @@ private fun newPreviewView(context: android.content.Context, engine: CameraEngin
     PreviewView(context).apply {
         implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         scaleType = PreviewView.ScaleType.FILL_CENTER
-        // Tap to focus.
+        // Pinch to zoom this camera; a plain tap focuses.
+        var pinched = false
+        val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                engine.zoomBy(lens, detector.scaleFactor)
+                pinched = true
+                return true
+            }
+        })
         setOnTouchListener { _, event ->
-            if (event.action == MotionEvent.ACTION_UP) {
-                engine.focus(lens, meteringPointFactory.createPoint(event.x, event.y))
+            pinch.onTouchEvent(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> pinched = false
+                MotionEvent.ACTION_UP -> if (!pinched) {
+                    engine.focus(lens, meteringPointFactory.createPoint(event.x, event.y))
+                }
             }
             true
         }
     }
+
+/** Zoom state and actions for one camera, as the preview needs them. */
+private class ZoomUi(
+    val ratio: Float,
+    val presets: List<Float>,
+    val set: (Float) -> Unit,
+    val by: (Float) -> Unit,
+)
+
+private fun zoomUiOf(engine: CameraEngine, lens: Lens) = ZoomUi(
+    ratio = engine.zoom[lens] ?: 1f,
+    presets = zoomPresets(engine.zoomRange[lens]),
+    set = { engine.setZoom(lens, it) },
+    by = { engine.zoomBy(lens, it) },
+)
+
+/** Quick-zoom buttons for a camera's range: ultra-wide (if any), 1×, then 2× / 5× / 10× as supported. */
+private fun zoomPresets(range: ClosedFloatingPointRange<Float>?): List<Float> {
+    val min = range?.start ?: 1f
+    val max = range?.endInclusive ?: 2f // not opened yet (front in back-then-front Dual)
+    val out = mutableListOf<Float>()
+    if (min < 0.95f) out += ceil(min * 10f) / 10f
+    out += 1f
+    listOf(2f, 5f, 10f).filterTo(out) { max >= it }
+    return out.take(4)
+}
+
+private fun formatZoom(r: Float): String {
+    val t = (r * 10f).roundToInt() / 10f
+    return if (t % 1f == 0f) t.toInt().toString() else t.toString()
+}
+
+/** Row of round zoom buttons; the active one shows the exact zoom (e.g. 2.4×). */
+@Composable
+private fun ZoomButtons(z: ZoomUi, modifier: Modifier) {
+    if (z.presets.size < 2) return // camera has no zoom
+    val active = z.presets.lastOrNull { it <= z.ratio + 0.05f } ?: z.presets.first()
+    Row(
+        modifier.background(Color.Black.copy(alpha = 0.45f), CircleShape).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        z.presets.forEach { preset ->
+            val selected = preset == active
+            Box(
+                Modifier.size(if (selected) 40.dp else 34.dp).clip(CircleShape)
+                    .background(if (selected) Color.White.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.35f))
+                    .clickable { z.set(preset) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (selected) formatZoom(z.ratio) + "×" else formatZoom(preset),
+                    color = if (selected) Color.Black else Color.White,
+                    fontSize = if (selected) 12.sp else 11.sp, fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+/** Small read-out for the picture-in-picture window, which is too small for buttons. */
+@Composable
+private fun ZoomBadge(ratio: Float, modifier: Modifier) {
+    if (abs(ratio - 1f) < 0.05f) return
+    Text(
+        formatZoom(ratio) + "×", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+        modifier = modifier.padding(6.dp).background(Color.White.copy(alpha = 0.9f), CircleShape)
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
+}
+
+/** Single-camera preview: full area, zoom buttons at the bottom. */
+@Composable
+private fun SinglePreview(view: PreviewView, zoom: ZoomUi) {
+    Box(Modifier.fillMaxSize()) {
+        AndroidView({ view }, Modifier.fillMaxSize())
+        ZoomButtons(zoom, Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp))
+    }
+}
